@@ -1,0 +1,753 @@
+openapi: 3.0.3
+info:
+  title: Serverless Job Portal API
+  version: 1.0.0
+  description: |
+    Contract-first REST API specification for the Serverless Job Portal.
+    Authentication and role-based access control are enforced via Amazon Cognito
+    User Pools (`Recruiters` and `Applicants` groups) and API Gateway Cognito Authorizers.
+
+    ### Direct S3 Resume Flow:
+    1. Applicant requests a short-lived pre-signed `PUT` URL from `POST /resumes/presigned-url`.
+    2. Browser uploads the `.pdf` or `.docx` (max 5 MB) directly to S3 via HTTP `PUT`.
+    3. Applicant submits `POST /jobs/{id}/apply` with the returned `resumeKey` (or reuses a saved `resumeKey`).
+    4. Recruiter requests a short-lived pre-signed `GET` URL from `GET /resumes/download-url?fileKey=...`.
+
+servers:
+  - url: https://{apiId}.execute-api.{region}.amazonaws.com/{stage}
+    description: AWS API Gateway deployment
+    variables:
+      apiId:
+        default: example
+      region:
+        default: eu-north-1
+      stage:
+        default: prod
+  - url: http://localhost:5173/api
+    description: Local Vite + MSW mock server during Sprint 1/2 frontend development
+
+tags:
+  - name: Jobs
+    description: Public job browsing and recruiter job listing management
+  - name: Resumes
+    description: Secure pre-signed S3 upload and download URLs
+  - name: Applications
+    description: Job application submission, applicant tracking, and recruiter review
+
+paths:
+  /jobs:
+    get:
+      tags: [Jobs]
+      summary: List open jobs (paginated)
+      description: Public endpoint returning published `OPEN` job listings with optional search/filter and cursor pagination.
+      operationId: listJobs
+      security: []
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of jobs to return per page
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: nextToken
+          in: query
+          description: Opaque pagination cursor returned by a previous call
+          required: false
+          schema:
+            type: string
+        - name: search
+          in: query
+          description: Case-insensitive keyword filter against title, company, or tags
+          required: false
+          schema:
+            type: string
+        - name: location
+          in: query
+          description: Optional location filter
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated list of open jobs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedJobsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+    post:
+      tags: [Jobs]
+      summary: Create a new job posting
+      description: Requires Cognito group `Recruiters`. Creates a job listing in DynamoDB with initial status `OPEN`.
+      operationId: createJob
+      security:
+        - CognitoAuthorizer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateJobRequest"
+      responses:
+        "201":
+          description: Job posting created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+
+    get:
+      tags: [Jobs]
+      summary: Get single job details
+      description: Public endpoint returning full details for a single job posting.
+      operationId: getJobById
+      security: []
+      responses:
+        "200":
+          description: Job details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      tags: [Jobs]
+      summary: Update or close a job posting
+      description: Requires Cognito group `Recruiters` and ownership of the job posting.
+      operationId: updateJob
+      security:
+        - CognitoAuthorizer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateJobRequest"
+      responses:
+        "200":
+          description: Updated job posting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /resumes/presigned-url:
+    post:
+      tags: [Resumes]
+      summary: Generate direct S3 pre-signed upload URL
+      description: |
+        Requires Cognito group `Applicants`. Issues a short-lived (5-minute) S3 pre-signed `PUT` URL
+        and unique `fileKey` under `resumes/{applicantId}/{uuid}.{ext}` (max 5 MB, `.pdf` or `.docx`).
+      operationId: createResumeUploadUrl
+      security:
+        - CognitoAuthorizer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResumeUploadUrlRequest"
+      responses:
+        "200":
+          description: Pre-signed S3 PUT URL and generated object key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResumeUploadUrlResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /resumes/download-url:
+    get:
+      tags: [Resumes]
+      summary: Generate temporary S3 pre-signed download URL for a resume
+      description: |
+        Requires Cognito group `Recruiters`. Verifies that the requesting recruiter owns a job
+        to which the applicant submitted this `fileKey` before returning a 5-minute pre-signed `GET` URL.
+      operationId: getResumeDownloadUrl
+      security:
+        - CognitoAuthorizer: []
+      parameters:
+        - name: fileKey
+          in: query
+          required: true
+          description: S3 object key of the applicant's resume
+          schema:
+            type: string
+            example: resumes/user-sub-123/4f7c8a9e-resume.pdf
+      responses:
+        "200":
+          description: Temporary pre-signed S3 GET URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResumeDownloadUrlResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /jobs/{id}/apply:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+
+    post:
+      tags: [Applications]
+      summary: Submit an application for a job
+      description: |
+        Requires Cognito group `Applicants`. Persists the application in DynamoDB, stores `lastResumeKey`
+        on the applicant profile for future one-click reuse, and enqueues an SQS notification event.
+      operationId: applyToJob
+      security:
+        - CognitoAuthorizer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApplyJobRequest"
+      responses:
+        "201":
+          description: Application submitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Application"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /my-applications:
+    get:
+      tags: [Applications]
+      summary: List current applicant's submitted applications
+      description: Requires Cognito group `Applicants`. Queries applications where `applicantId` matches the JWT `sub`.
+      operationId: listMyApplications
+      security:
+        - CognitoAuthorizer: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: nextToken
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated list of the applicant's applications
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedApplicationsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /jobs/{id}/applications:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+
+    get:
+      tags: [Applications]
+      summary: View applicants for a specific job
+      description: Requires Cognito group `Recruiters` and ownership of the target job posting.
+      operationId: listJobApplications
+      security:
+        - CognitoAuthorizer: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: nextToken
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Applications submitted to the job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobApplicationsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /jobs/{id}/applications/{applicationId}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/ApplicationId"
+
+    patch:
+      tags: [Applications]
+      summary: Update candidate application status
+      description: |
+        Requires Cognito group `Recruiters` and ownership of the parent job posting.
+        Updates the application status and triggers an SNS email notification to the applicant.
+      operationId: updateApplicationStatus
+      security:
+        - CognitoAuthorizer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateApplicationStatusRequest"
+      responses:
+        "200":
+          description: Application status updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Application"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  securitySchemes:
+    CognitoAuthorizer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Amazon Cognito JWT (ID or Access token) passed in the `Authorization: Bearer <token>` header.
+        API Gateway validates signature/expiry and Lambda checks `cognito:groups` (`Recruiters` or `Applicants`).
+
+  parameters:
+    JobId:
+      name: id
+      in: path
+      required: true
+      description: Unique identifier of the job posting
+      schema:
+        type: string
+        example: job_01J9XYZ123456
+    ApplicationId:
+      name: applicationId
+      in: path
+      required: true
+      description: Unique identifier of the job application
+      schema:
+        type: string
+        example: app_01J9ABC789012
+
+  responses:
+    BadRequest:
+      description: Validation error or malformed request payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing, expired, or invalid Cognito JWT token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Authenticated user lacks the required Cognito group or resource ownership
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Requested resource does not exist
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Duplicate application or job is no longer open
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    JobStatus:
+      type: string
+      enum: [OPEN, CLOSED]
+
+    ApplicationStatus:
+      type: string
+      enum: [SUBMITTED, REVIEWED, SHORTLISTED, REJECTED]
+
+    Job:
+      type: object
+      required:
+        - id
+        - recruiterId
+        - title
+        - description
+        - company
+        - location
+        - salary
+        - tags
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          example: job_01J9XYZ123456
+        recruiterId:
+          type: string
+          description: Cognito sub of the recruiter who created the listing
+          example: 74a8d2c0-1234-4bcd-9ef0-112233445566
+        title:
+          type: string
+          example: Senior Cloud Backend Engineer
+        description:
+          type: string
+          example: Design and build serverless APIs with AWS CDK, Python, and DynamoDB.
+        company:
+          type: string
+          example: Acme Cloud Ltd
+        location:
+          type: string
+          example: Remote (EAT)
+        salary:
+          type: string
+          example: "$80,000 - $110,000"
+        tags:
+          type: array
+          items:
+            type: string
+          example: [AWS, Python, Serverless]
+        status:
+          $ref: "#/components/schemas/JobStatus"
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-12-15T12:00:00Z"
+        updatedAt:
+          type: string
+          format: date-time
+          example: "2026-12-15T12:00:00Z"
+
+    CreateJobRequest:
+      type: object
+      required:
+        - title
+        - description
+        - company
+        - location
+        - salary
+      properties:
+        title:
+          type: string
+          minLength: 3
+          maxLength: 120
+        description:
+          type: string
+          minLength: 20
+          maxLength: 5000
+        company:
+          type: string
+          minLength: 2
+          maxLength: 120
+        location:
+          type: string
+          minLength: 2
+          maxLength: 120
+        salary:
+          type: string
+          minLength: 1
+          maxLength: 80
+        tags:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            maxLength: 32
+          default: []
+
+    UpdateJobRequest:
+      type: object
+      minProperties: 1
+      properties:
+        title:
+          type: string
+          minLength: 3
+          maxLength: 120
+        description:
+          type: string
+          minLength: 20
+          maxLength: 5000
+        company:
+          type: string
+          minLength: 2
+          maxLength: 120
+        location:
+          type: string
+          minLength: 2
+          maxLength: 120
+        salary:
+          type: string
+          minLength: 1
+          maxLength: 80
+        tags:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            maxLength: 32
+        status:
+          $ref: "#/components/schemas/JobStatus"
+
+    PaginatedJobsResponse:
+      type: object
+      required:
+        - items
+        - nextToken
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Job"
+        nextToken:
+          type: string
+          nullable: true
+          example: null
+
+    ResumeUploadUrlRequest:
+      type: object
+      required:
+        - filename
+        - fileType
+      properties:
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 255
+          example: resume.pdf
+        fileType:
+          type: string
+          enum:
+            - application/pdf
+            - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+          example: application/pdf
+        fileSize:
+          type: integer
+          description: Optional client-reported size in bytes (enforced <= 5 MB in S3 policy)
+          minimum: 1
+          maximum: 5242880
+          example: 245760
+
+    ResumeUploadUrlResponse:
+      type: object
+      required:
+        - uploadUrl
+        - fileKey
+        - expiresIn
+      properties:
+        uploadUrl:
+          type: string
+          format: uri
+          description: Pre-signed S3 PUT URL
+        fileKey:
+          type: string
+          example: resumes/user-sub-123/4f7c8a9e-resume.pdf
+        expiresIn:
+          type: integer
+          description: Expiration window in seconds
+          example: 300
+
+    ResumeDownloadUrlResponse:
+      type: object
+      required:
+        - downloadUrl
+        - expiresIn
+      properties:
+        downloadUrl:
+          type: string
+          format: uri
+          description: Pre-signed S3 GET URL
+        expiresIn:
+          type: integer
+          description: Expiration window in seconds
+          example: 300
+
+    ApplyJobRequest:
+      type: object
+      required:
+        - resumeKey
+      properties:
+        resumeKey:
+          type: string
+          description: S3 object key from /resumes/presigned-url or a previously saved resume key
+          example: resumes/user-sub-123/4f7c8a9e-resume.pdf
+        coverLetter:
+          type: string
+          maxLength: 3000
+
+    Application:
+      type: object
+      required:
+        - applicationId
+        - jobId
+        - applicantId
+        - applicantName
+        - applicantEmail
+        - resumeKey
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        applicationId:
+          type: string
+          example: app_01J9ABC789012
+        jobId:
+          type: string
+          example: job_01J9XYZ123456
+        jobTitle:
+          type: string
+          description: Convenience field for applicant "My Applications" view
+          example: Senior Cloud Backend Engineer
+        company:
+          type: string
+          description: Convenience field for applicant "My Applications" view
+          example: Acme Cloud Ltd
+        applicantId:
+          type: string
+          example: 91b2c3d4-5678-4abc-9def-665544332211
+        applicantName:
+          type: string
+          example: Jane Doe
+        applicantEmail:
+          type: string
+          format: email
+          example: jane.doe@example.com
+        resumeKey:
+          type: string
+          example: resumes/user-sub-123/4f7c8a9e-resume.pdf
+        coverLetter:
+          type: string
+          nullable: true
+          example: Excited to apply for this serverless engineering role.
+        status:
+          $ref: "#/components/schemas/ApplicationStatus"
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-12-15T14:30:00Z"
+        updatedAt:
+          type: string
+          format: date-time
+          example: "2026-12-15T14:30:00Z"
+
+    UpdateApplicationStatusRequest:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum: [REVIEWED, SHORTLISTED, REJECTED]
+
+    PaginatedApplicationsResponse:
+      type: object
+      required:
+        - items
+        - nextToken
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Application"
+        nextToken:
+          type: string
+          nullable: true
+          example: null
+
+    JobApplicationsResponse:
+      type: object
+      required:
+        - applications
+      properties:
+        applications:
+          type: array
+          items:
+            $ref: "#/components/schemas/Application"
+        nextToken:
+          type: string
+          nullable: true
+          example: null
+
+    ErrorResponse:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          example: "Forbidden: Recruiters group required"
+        code:
+          type: string
+          example: FORBIDDEN
+        details:
+          type: object
+          additionalProperties: true

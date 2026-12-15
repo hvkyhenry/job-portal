@@ -1,0 +1,11 @@
+node_modules/
+dist/
+cdk.out/
+.cdk.staging/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.env.local
+*.pem
