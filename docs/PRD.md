@@ -162,7 +162,7 @@ Summary of Architectural Factoring Matrix
 1. **Authentication:** Vue client authenticates against Amazon Cognito. Cognito issues a JWT (ID and Access token) containing user group claims.  
 2. **Synchronous Requests:** Client sends HTTP requests to Amazon API Gateway with `Authorization: Bearer <token>`. API Gateway validates the JWT via a Cognito Authorizer before invoking CRUD Lambdas.  
 3. **Resume Upload (Two-Step Process):**  
-   * Client requests an upload token: `POST /applications/resume-upload-url`.  
+   * Client requests an upload token: `POST /resumes/presigned-url`.  
    * Lambda generates an Amazon S3 pre-signed `PUT` URL (5-minute expiry).  
    * Client uploads the file directly to S3 via HTTP `PUT`.  
 4. **Asynchronous Processing:**  
@@ -180,13 +180,15 @@ Summary of Architectural Factoring Matrix
 | Method | Endpoint | Access Role | Description | Request Body | Response Body |
 | :---- | :---- | :---- | :---- | :---- | :---- |
 | GET | /jobs | Public | Paginated list of open jobs | Query params: limit, nextToken | { items: \[Job\], nextToken: string } |
-| GET | /jobs/{id} | Public | Detailed view of single job | None | { id, title, description, company, location, salary, postedAt } |
-| POST | /jobs | Recruiter | Create a new job posting | { title, description, company, location, salary } | { id, title, status: "OPEN", createdAt } |
-| PATCH | /jobs/{id} | Recruiter | Update or close job | { status: "CLOSED" } | { id, status } |
-| POST | /resumes/presigned-url | Applicant | Generate direct S3 upload URL | { filename: string, fileType: string } | { uploadUrl: string, fileKey: string } |
-| POST | /jobs/{id}/apply | Applicant | Submit application | { resumeKey: string, coverLetter?: string } | { applicationId: string, status: "SUBMITTED" } |
-| GET | /jobs/{id}/applications | Recruiter | View applicants for a job | None | { applications: \[Application\] } |
-| GET | /resumes/download-url | Recruiter | Get temporary view link for resume | Query: fileKey | { downloadUrl: string } |
+| GET | /jobs/{id} | Public | Detailed view of single job | None | { id, title, description, company, location, salary, tags, status, createdAt, updatedAt } |
+| POST | /jobs | Recruiters | Create a new job posting | { title, description, company, location, salary, tags? } | { id, title, status: "OPEN", createdAt } |
+| PATCH | /jobs/{id} | Recruiters | Update or close job | { title?, description?, company?, location?, salary?, tags?, status? } | { id, status, updatedAt } |
+| POST | /resumes/presigned-url | Applicants | Generate direct S3 upload URL | { filename: string, fileType: string } | { uploadUrl: string, fileKey: string } |
+| POST | /jobs/{id}/apply | Applicants | Submit application | { resumeKey: string, coverLetter?: string } | { applicationId: string, status: "SUBMITTED" } |
+| GET | /my-applications | Applicants | View current applicant's submitted applications | Query params: limit, nextToken | { items: \[Application\], nextToken: string } |
+| GET | /jobs/{id}/applications | Recruiters | View applicants for a job | None | { applications: \[Application\] } |
+| PATCH | /jobs/{id}/applications/{applicationId} | Recruiters | Update candidate application status | { status: "REVIEWED" \| "SHORTLISTED" \| "REJECTED" } | { applicationId: string, status: string, updatedAt: string } |
+| GET | /resumes/download-url | Recruiters | Get temporary view link for resume | Query: fileKey | { downloadUrl: string } |
 
 ## **5\. Non-Functional Requirements**
 

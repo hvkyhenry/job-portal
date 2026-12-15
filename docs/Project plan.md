@@ -37,10 +37,9 @@
 * **Henry's Deliverables:**  
   1. Provision private Amazon S3 bucket with strict block-public-access settings.  
   2. Implement `POST /resumes/presigned-url` Lambda to issue short-lived S3 `PUT` URLs.  
-  3. Implement `POST /resumes/download-url` Lambda to issue short-lived S3 `GET` URLs for recruiters.  
-  4. Implement `POST /jobs/{id}/apply` Lambda to save application records in DynamoDB.  
-  5. Build `GET /resumes/download-url` Lambda with recruiter authorization check and short-lived S3 `GetObject` pre-signed URL generation.   
-  6. Store and update `lastResumeKey` on the applicant's DynamoDB record; support reusing stored keys on `POST /jobs/{id}/apply`.   
+  3. Implement `POST /jobs/{id}/apply` Lambda to save application records in DynamoDB.  
+  4. Implement `GET /resumes/download-url` Lambda with recruiter authorization check and short-lived S3 `GetObject` pre-signed URL generation.  
+  5. Store and update `lastResumeKey` on the applicant's DynamoDB record; support reusing stored keys on `POST /jobs/{id}/apply`.  
 * **CollinsDeliverables:**  
   1. Build file upload component restricting files to `.pdf` and `.docx` under 5MB.  
   2. Implement two-step upload handler: fetch pre-signed URL from Henry's API, then trigger direct `fetch(uploadUrl, { method: 'PUT', body: file })` to S3.  
