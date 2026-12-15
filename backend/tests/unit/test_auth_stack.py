@@ -83,6 +83,62 @@ def test_user_pool_groups_created(auth_template: assertions.Template) -> None:
     )
 
 
+def test_post_confirmation_lambda_trigger_and_iam(
+    auth_template: assertions.Template,
+) -> None:
+    auth_template.resource_count_is("AWS::Lambda::Function", 1)
+    auth_template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "handler.lambda_handler",
+            "Runtime": "python3.13",
+            "Timeout": 10,
+        },
+    )
+
+    auth_template.has_resource_properties(
+        "AWS::Cognito::UserPool",
+        {
+            "LambdaConfig": {
+                "PostConfirmation": {
+                    "Fn::GetAtt": [
+                        assertions.Match.string_like_regexp(
+                            r"^PostConfirmationTriggerFn"
+                        ),
+                        "Arn",
+                    ]
+                }
+            }
+        },
+    )
+
+    auth_template.has_resource_properties(
+        "AWS::Lambda::Permission",
+        {
+            "Action": "lambda:InvokeFunction",
+            "Principal": "cognito-idp.amazonaws.com",
+        },
+    )
+
+    auth_template.has_resource_properties(
+        "AWS::IAM::Policy",
+        {
+            "PolicyDocument": {
+                "Statement": assertions.Match.array_with(
+                    [
+                        assertions.Match.object_like(
+                            {
+                                "Action": "cognito-idp:AdminAddUserToGroup",
+                                "Effect": "Allow",
+                            }
+                        )
+                    ]
+                )
+            }
+        },
+    )
+
+
 def test_auth_stack_outputs(auth_template: assertions.Template) -> None:
     auth_template.has_output("UserPoolId", {})
     auth_template.has_output("UserPoolClientId", {})

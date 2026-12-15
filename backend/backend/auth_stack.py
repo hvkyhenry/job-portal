@@ -1,15 +1,20 @@
+from pathlib import Path
+
 from aws_cdk import (
+    Aws,
     CfnOutput,
     Duration,
     RemovalPolicy,
     Stack,
     aws_cognito as cognito,
+    aws_iam as iam,
+    aws_lambda as lambda_,
 )
 from constructs import Construct
 
 
 class AuthStack(Stack):
-    """Cognito authentication resources: User Pool, SPA App Client, and role groups."""
+    """Cognito authentication resources: User Pool, SPA App Client, groups, and triggers."""
 
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -39,6 +44,35 @@ class AuthStack(Stack):
             ),
             account_recovery=cognito.AccountRecovery.EMAIL_ONLY,
             removal_policy=RemovalPolicy.DESTROY,
+        )
+
+        trigger_code_path = (
+            Path(__file__).resolve().parent.parent / "lambdas" / "auth_trigger"
+        )
+        self.post_confirmation_fn = lambda_.Function(
+            self,
+            "PostConfirmationTriggerFn",
+            runtime=lambda_.Runtime.PYTHON_3_13,
+            handler="handler.lambda_handler",
+            code=lambda_.Code.from_asset(str(trigger_code_path)),
+            timeout=Duration.seconds(10),
+            description="Assigns confirmed Cognito users to Recruiters or Applicants group",
+        )
+
+        # Scope to userpool/* in this account/region rather than user_pool.user_pool_arn
+        # to avoid a CloudFormation circular dependency between UserPool and Lambda IAM policy.
+        self.post_confirmation_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["cognito-idp:AdminAddUserToGroup"],
+                resources=[
+                    f"arn:{Aws.PARTITION}:cognito-idp:{Aws.REGION}:{Aws.ACCOUNT_ID}:userpool/*"
+                ],
+            )
+        )
+
+        self.user_pool.add_trigger(
+            cognito.UserPoolOperation.POST_CONFIRMATION,
+            self.post_confirmation_fn,
         )
 
         client_write_attributes = (
