@@ -1,10 +1,16 @@
 <script setup>
 import { ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useAuthStore } from '../stores/auth'
+import { isCognitoConfigured } from '../lib/amplify'
 
 const email = ref('')
 const password = ref('')
 const loading = ref(false)
 const errorMessage = ref('')
+const auth = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 
 const errors = ref({
   email: '',
@@ -31,14 +37,47 @@ function validateForm() {
 async function handleLogin() {
   if (!validateForm()) return
 
+  if (!isCognitoConfigured) {
+    errorMessage.value = 'Sign-in is not configured yet. Please try again later.'
+    return
+  }
+
   loading.value = true
   errorMessage.value = ''
 
   try {
-    // Authentication will be connected when the identity provider is configured.
-    console.log('Login form validated:', email.value)
-  } catch {
-    errorMessage.value = 'Unable to sign in. Please try again.'
+    const result = await auth.authenticate(email.value.trim(), password.value)
+
+    if (!result.isSignedIn) {
+      errorMessage.value = result.nextStep.signInStep === 'CONFIRM_SIGN_UP'
+        ? 'Confirm your email address before signing in.'
+        : 'Sign-in needs an additional verification step that is not set up yet.'
+      return
+    }
+
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+    const safeRedirect = redirect.startsWith('/') && !redirect.startsWith('//')
+      ? redirect
+      : { name: 'dashboard' }
+    await router.replace(safeRedirect)
+  } catch (error) {
+    if (error instanceof Error) {
+      switch (error.name) {
+        case 'UserNotConfirmedException':
+          errorMessage.value = 'Confirm your email address before signing in.'
+          break
+        case 'NotAuthorizedException':
+        case 'UserNotFoundException':
+          errorMessage.value = 'The email or password is incorrect.'
+          break
+        default:
+          errorMessage.value = import.meta.env.DEV
+            ? `Sign-in failed (${error.name}): ${error.message}`
+            : 'Unable to sign in. Please try again.'
+      }
+    } else {
+      errorMessage.value = 'Unable to sign in. Please try again.'
+    }
   } finally {
     loading.value = false
   }
