@@ -68,7 +68,9 @@ async function handleLogin() {
           break
         case 'NotAuthorizedException':
         case 'UserNotFoundException':
-          errorMessage.value = 'The email or password is incorrect.'
+          errorMessage.value = import.meta.env.DEV
+            ? `Sign-in failed (${error.name}): ${error.message}`
+            : 'The email or password is incorrect.'
           break
         default:
           errorMessage.value = import.meta.env.DEV
